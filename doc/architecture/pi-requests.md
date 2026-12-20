@@ -186,9 +186,10 @@ and Pi 1.4's OpenAI Responses `additional_tools` representation. On Pi 1.3
 with `supportsAdditionalTools`, its tool notices are missing from the payload
 and appear as payload changes.
 The Pi packages stay `"*"` peer dependencies, so an older Pi can still load
-the extension. The factory therefore compares Pi's `VERSION` with
-`MIN_PI_VERSION` and, on an older Pi, registers no lifecycle handlers: nothing
-is captured, probed, or filtered. Every `/context` form, including `config`,
+the extension. For the Pi CLI, the factory reads the running CLI package
+version without importing Pi and registers no lifecycle handlers on an old
+release. In other hosts, listeners check Pi's exported `VERSION` on first use.
+Below `MIN_PI_VERSION`, nothing is captured, probed, or filtered. Every `/context` form, including `config`,
 then reports the required and running versions as an error and does nothing
 else. A version without a numeric `major.minor.patch` core is treated as
 supported.

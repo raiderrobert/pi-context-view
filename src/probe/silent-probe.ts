@@ -4,12 +4,18 @@
  * messages, and records and persists their identities through ProbeFilter.
  */
 import type {
+	AgentSettledEvent,
 	BeforeAgentStartEvent,
 	ContextEditEntryDraft,
 	ContextEvent,
 	ExtensionAPI,
+	ExtensionContext,
 	InputEvent,
+	MessageEndEvent,
+	MessageStartEvent,
 	ProjectedSessionEntry,
+	TurnEndEvent,
+	TurnStartEvent,
 } from "@earendil-works/pi-coding-agent";
 
 import { probeFailure, type ProbeFailure, type ProbeFailureCause } from "./failure.ts";
@@ -91,7 +97,7 @@ type PromptProgress = "pending" | "started" | "ended";
 /**
  * State for one on-demand silent probe. It owns the correlation token and the
  * timeout, and records the exact synthetic message identities in ProbeFilter.
- * Pi API calls stay in `registerSilentProbe()` and ProbeTrigger.
+ * Pi API calls stay in `createSilentProbeHandlers()` and ProbeTrigger.
  */
 export class SilentProbe {
 	private readonly filter: ProbeFilter;
@@ -288,7 +294,7 @@ export class SilentProbe {
 
 	/**
 	 * Write only the identities recorded since this runtime's last write, if
-	 * any: `session_start` merges every entry, and repeating known identities
+	 * any: restoration merges every entry, and repeating known identities
 	 * would grow the session quadratically. Records never contain content.
 	 */
 	public persistIdentities(write: (data: PersistedIdentities) => void): void {
@@ -373,65 +379,67 @@ export class SilentProbe {
 	}
 }
 
-/** Register the probe run's lifecycle handlers; SilentProbe imports no capture code. */
-export function registerSilentProbe(pi: ExtensionAPI, probe: SilentProbe): void {
+/** Create the probe run's lifecycle handlers; SilentProbe imports no capture code. */
+export function createSilentProbeHandlers(pi: ExtensionAPI, probe: SilentProbe) {
 	/** Append the identities entry when this runtime recorded new probe messages. */
 	function persistIdentities(): void {
 		probe.persistIdentities((data) => pi.appendEntry(PROBE_IDENTITIES_CUSTOM_TYPE, data));
 	}
 
-	pi.on("input", (event) => {
-		// Reset text earlier input transforms added to our own synthetic prompt:
-		// the probe carries no instructions, and its run is identified by token.
-		// Claim an empty prompt too, so that a later nested send is recognized.
-		if (!probe.claimInput(event, readProbeToken()) || event.text === "")
-			return undefined;
+	return {
+		input(event: InputEvent) {
+			// Reset text earlier input transforms added to our own synthetic prompt:
+			// the probe carries no instructions, and its run is identified by token.
+			// Claim an empty prompt too, so that a later nested send is recognized.
+			if (!probe.claimInput(event, readProbeToken()) || event.text === "")
+				return undefined;
 
-		return { action: "transform", text: "" } as const;
-	});
+			return { action: "transform", text: "" } as const;
+		},
 
-	pi.on("before_agent_start", (event, ctx) => {
-		if (probe.beginRun(event.messageType, readProbeToken()) === "wrong-claim") {
-			ctx.ui.notify(WRONG_CLAIM_WARNING, "warning");
-		}
-	});
+		before_agent_start(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
+			if (probe.beginRun(event.messageType, readProbeToken()) === "wrong-claim") {
+				ctx.ui.notify(WRONG_CLAIM_WARNING, "warning");
+			}
+		},
 
-	pi.on("turn_start", (_event, ctx) => {
-		if (probe.isCurrentRun)
-			ctx.abort();
-	});
+		turn_start(_event: TurnStartEvent, ctx: ExtensionContext) {
+			if (probe.isCurrentRun)
+				ctx.abort();
+		},
 
-	pi.on("message_start", (event) => {
-		probe.recordMessage(event.message);
-	});
+		message_start(event: MessageStartEvent) {
+			probe.recordMessage(event.message);
+		},
 
-	pi.on("message_end", (event) => {
-		const message = probe.sanitizeMessage(event.message);
-		return message === undefined ? undefined : { message };
-	});
+		message_end(event: MessageEndEvent) {
+			const message = probe.sanitizeMessage(event.message);
+			return message === undefined ? undefined : { message };
+		},
 
-	pi.on("turn_end", (event) => {
-		if (!probe.isCurrentRun)
-			return;
+		turn_end(event: TurnEndEvent) {
+			if (!probe.isCurrentRun)
+				return;
 
-		const entries = probe.createContextEdits(event.context.contextEntries);
+			const entries = probe.createContextEdits(event.context.contextEntries);
 
-		return entries.length === 0 ? undefined : { entries: [...event.entries, ...entries] };
-	});
+			return entries.length === 0 ? undefined : { entries: [...event.entries, ...entries] };
+		},
 
-	pi.on("agent_settled", (_event, ctx) => {
-		if (!probe.isCurrentRun)
-			return;
-		if (ctx.hasUI)
-			ctx.ui.setWorkingVisible(true);
-		probe.settle();
-		persistIdentities();
-	});
+		agent_settled(_event: AgentSettledEvent, ctx: ExtensionContext) {
+			if (!probe.isCurrentRun)
+				return;
+			if (ctx.hasUI)
+				ctx.ui.setWorkingVisible(true);
+			probe.settle();
+			persistIdentities();
+		},
 
-	pi.on("session_shutdown", () => {
-		// A shutdown mid-probe can leave probe messages already persisted in the
-		// session; write their identities so the next runtime keeps filtering them
-		persistIdentities();
-		probe.fail("shutdown");
-	});
+		session_shutdown() {
+			// A shutdown mid-probe can leave probe messages already persisted in the
+			// session; write their identities so the next runtime keeps filtering them
+			persistIdentities();
+			probe.fail("shutdown");
+		},
+	};
 }

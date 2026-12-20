@@ -48,7 +48,12 @@ function registerOnFakePi(ctx: ExtensionContext, snapshots?: SnapshotStore) {
 	registerExtension(pi, snapshots, createIsolatedConfigStore());
 
 	return {
-		emit: (event: TestEvent): unknown[] => (handlers.get(event.type) ?? []).map((handler) => handler(event, ctx)),
+		async emit(event: TestEvent) {
+			const results = [];
+			for (const handler of handlers.get(event.type) ?? [])
+				results.push(await handler(event, ctx));
+			return results;
+		},
 		handles: (eventType: string): boolean => handlers.has(eventType),
 	};
 }
@@ -58,7 +63,7 @@ function flush(): Promise<void> {
 	return new Promise((resolve) => setImmediate(resolve));
 }
 
-test("only context_with_system observes requests: the filter returns a result, capture reads the baseline once", () => {
+test("only context_with_system observes requests: the filter returns a result, capture reads the baseline once", async () => {
 	// A resumed session with one real user message and the probe identities
 	// persisted by a prior runtime
 	const probeUser = { role: "user", content: [], timestamp: 10 } satisfies ContextEvent["messages"][number];
@@ -97,22 +102,21 @@ test("only context_with_system observes requests: the filter returns a result, c
 	} as unknown as ExtensionContext;
 	const { emit, handles } = registerOnFakePi(ctx);
 
-	// Rehydrate the persisted probe identity
-	emit({ type: "session_start", reason: "resume" });
-	assert.equal(sessionReads, 1);
+	await emit({ type: "session_start", reason: "resume" });
+	assert.equal(sessionReads, 0);
 	assert.equal(handles("context"), false, "no handler observes the conversation-only context event");
 
 	const system = { role: "system", content: "base", timestamp: 20 } satisfies ContextEvent["messages"][number];
 	const patch = { role: "system", content: "patch", timestamp: 21 } satisfies ContextEvent["messages"][number];
 	const realUser = userMessage("hello", 1);
 	const full = [system, probeUser, realUser, patch];
-	assert.deepEqual(emit({ type: "context_with_system", messages: full }), [
+	assert.deepEqual(await emit({ type: "context_with_system", messages: full }), [
 		{ messages: [system, realUser, patch] },
 		undefined,
 	], "only the filter returns a result; capture returns nothing");
 	assert.deepEqual(full, [system, probeUser, realUser, patch], "filter never mutates the input");
 	assert.equal(sessionReads, 2, "structured capture reads the baseline of each request");
-	assert.deepEqual(emit({ type: "context_with_system", messages: [system, realUser, patch] }),
+	assert.deepEqual(await emit({ type: "context_with_system", messages: [system, realUser, patch] }),
 		[undefined, undefined]);
 	assert.equal(sessionReads, 3);
 });
@@ -142,8 +146,8 @@ test("#9: capture handlers return nothing and leave event.messages and the paylo
 	} as unknown as ExtensionContext;
 	const snapshots = new SnapshotStore();
 	const { emit } = registerOnFakePi(ctx, snapshots);
-	emit({ type: "session_start", reason: "new" });
-	emit({
+	await emit({ type: "session_start", reason: "new" });
+	await emit({
 		type: "before_agent_start", messageType: "user", prompt: "hello", systemPrompt: "system prompt",
 		systemPromptOptions:
 			{ cwd: "/tmp", hiddenTools: [] } as unknown as BeforeAgentStartEvent["systemPromptOptions"],
@@ -154,7 +158,7 @@ test("#9: capture handlers return nothing and leave event.messages and the paylo
 	const messages = [system, userMessage("hello", 2), added];
 	const originals = [...messages];
 	const messagesBefore = structuredClone(messages);
-	assert.deepEqual(emit({ type: "context_with_system", messages }), [undefined, undefined]);
+	assert.deepEqual(await emit({ type: "context_with_system", messages }), [undefined, undefined]);
 
 	// An earlier handler added a payload message, so the guard reports it
 	const payload = {
@@ -168,7 +172,7 @@ test("#9: capture handlers return nothing and leave event.messages and the paylo
 	};
 	const payloadMessages = [...payload.messages];
 	const payloadBefore = structuredClone(payload);
-	assert.deepEqual(emit({ type: "before_provider_request", payload }), [undefined]);
+	assert.deepEqual(await emit({ type: "before_provider_request", payload }), [undefined]);
 
 	await flush();
 	assert.deepEqual(messages, messagesBefore);

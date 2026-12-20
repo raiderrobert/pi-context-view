@@ -4,7 +4,7 @@
  * active without a probe of this runtime, because sessions keep probe messages
  * from earlier runtimes.
  */
-import type { ContextEvent, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ContextEvent, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /** Session custom-entry type persisting probe message identities across extension runtimes. */
 export const PROBE_IDENTITIES_CUSTOM_TYPE = "pi-context-view:probe-identities";
@@ -77,27 +77,11 @@ export class ProbeFilter {
 	}
 }
 
-/**
- * Restore persisted identities on `session_start` and filter every request in
- * `context_with_system`. Register before capture: capture's own
- * `context_with_system` handler must see the filtered messages.
- */
-export function registerProbeFilter(pi: ExtensionAPI, filter: ProbeFilter): void {
-	pi.on("session_start", (_event, ctx) => {
-		// Identities from all prior runtimes keep persisted probe messages out of
-		// later model contexts and Usage after resume, reload, or fork
-		for (const entry of ctx.sessionManager.getEntries()) {
-			if (entry.type === "custom" && entry.customType === PROBE_IDENTITIES_CUSTOM_TYPE) {
-				filter.restoreIdentities(parsePersistedIdentities(entry.data));
-			}
-		}
-	});
-
-	pi.on("context_with_system", (event) => {
-		// Filtering here preserves system-message positions and cached prefixes
-		const messages = filter.filterMessages(event.messages);
-		return messages === event.messages ? undefined : { messages };
-	});
+export function restoreProbeIdentities(filter: ProbeFilter, session: ExtensionContext["sessionManager"]): void {
+	for (const entry of session.getEntries()) {
+		if (entry.type === "custom" && entry.customType === PROBE_IDENTITIES_CUSTOM_TYPE)
+			filter.restoreIdentities(parsePersistedIdentities(entry.data));
+	}
 }
 
 /**

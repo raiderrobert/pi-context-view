@@ -8,7 +8,15 @@
  * imports no trigger or consumer code.
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type {
+	BeforeAgentStartEvent,
+	BeforeProviderRequestEvent,
+	ContextWithSystemEvent,
+	ExtensionAPI,
+	ExtensionContext,
+	MessageEndEvent,
+	MessageStartEvent,
+} from "@earendil-works/pi-coding-agent";
 
 import type { ProbeView } from "../probe/view.ts";
 import type { SnapshotBuilder } from "./builder.ts";
@@ -18,12 +26,12 @@ import { type CapturedRequest, captureRequest } from "./request.ts";
 import { NO_PAYLOAD_REASON, RequestTracker } from "./tracker.ts";
 
 /**
- * Register RequestTracker, ProjectionReader, TranscriptCapture, PayloadGuard,
+ * Create handlers for RequestTracker, ProjectionReader, TranscriptCapture, PayloadGuard,
  * and DispatchConfirmer. Register after ProbeFilter: its `context_with_system`
  * handler must remove probe messages before this one compares and copies the
  * transcript.
  */
-export function registerCapture(pi: ExtensionAPI, probe: ProbeView, builder: SnapshotBuilder): void {
+export function createCaptureHandlers(pi: ExtensionAPI, probe: ProbeView, builder: SnapshotBuilder) {
 	const tracker = new RequestTracker<CapturedRequest>();
 	const confirmer = new DispatchConfirmer<number>();
 	const guard = new PayloadGuard({
@@ -58,78 +66,80 @@ export function registerCapture(pi: ExtensionAPI, probe: ProbeView, builder: Sna
 		guard.confirm(request, dispatch, (provider, modelId) => ctx.modelRegistry.find(provider, modelId));
 	}
 
-	pi.on("before_agent_start", (event) => {
-		// Pi before 1.0.4 leaves `hiddenTools` out of the options
-		hiddenTools = [...(event.systemPromptOptions.hiddenTools ?? [])];
-	});
+	return {
+		before_agent_start(event: BeforeAgentStartEvent) {
+			// Pi before 1.0.4 leaves `hiddenTools` out of the options
+			hiddenTools = [...(event.systemPromptOptions.hiddenTools ?? [])];
+		},
 
-	pi.on("context_with_system", (event, ctx) => {
-		// Without a UI, no view can show a snapshot. A host may render custom
-		// components outside TUI mode, so the run mode does not decide. Without a
-		// tracked capture, the payload, dispatch, and settle handlers have nothing to do.
-		if (!ctx.hasUI)
-			return;
-		settleUnpaired();
+		context_with_system(event: ContextWithSystemEvent, ctx: ExtensionContext) {
+			// Without a UI, no view can show a snapshot. A host may render custom
+			// components outside TUI mode, so the run mode does not decide. Without a
+			// tracked capture, the payload, dispatch, and settle handlers have nothing to do.
+			if (!ctx.hasUI)
+				return;
+			settleUnpaired();
 
-		let request: CapturedRequest;
-		try {
-			request = captureRequest({
-				id: tracker.nextId(),
-				origin: probe.isCurrentRun ? "synthetic-probe" : "real-turn",
-				messages: event.messages,
-				sessionManager: ctx.sessionManager,
-				effectivePrompt: ctx.getSystemPrompt(),
-				probe,
-				requestModel: ctx.model,
-				hiddenTools,
-			});
-		} catch {
-			// A request whose changes cannot be cloned is not captured; the request itself proceeds unchanged
-			return;
-		}
-		tracker.track(request);
-		builder.build(request);
-	});
+			let request: CapturedRequest;
+			try {
+				request = captureRequest({
+					id: tracker.nextId(),
+					origin: probe.isCurrentRun ? "synthetic-probe" : "real-turn",
+					messages: event.messages,
+					sessionManager: ctx.sessionManager,
+					effectivePrompt: ctx.getSystemPrompt(),
+					probe,
+					requestModel: ctx.model,
+					hiddenTools,
+				});
+			} catch {
+				// A request whose changes cannot be cloned is not captured; the request itself proceeds unchanged
+				return;
+			}
+			tracker.track(request);
+			builder.build(request);
+		},
 
-	pi.on("cache_warming_decision", () => {
-		tracker.noteWarmDecision();
-	});
+		cache_warming_decision() {
+			tracker.noteWarmDecision();
+		},
 
-	pi.on("before_provider_request", (event) => {
-		const pairing = tracker.pair(event.payload);
-		if (pairing.type !== "paired")
-			return;
-		// Later handlers can edit the payload in place, so copy it now
-		guard.accept(pairing.capture, event.payload);
+		before_provider_request(event: BeforeProviderRequestEvent) {
+			const pairing = tracker.pair(event.payload);
+			if (pairing.type !== "paired")
+				return;
+			// Later handlers can edit the payload in place, so copy it now
+			guard.accept(pairing.capture, event.payload);
 
-		const previous = confirmer.expect(pairing.capture.id);
-		if (previous !== undefined)
-			guard.finishUnconfirmed(previous);
-	});
+			const previous = confirmer.expect(pairing.capture.id);
+			if (previous !== undefined)
+				guard.finishUnconfirmed(previous);
+		},
 
-	// No provider_stream_event handler: Pi emits that event, with an awaited emit per chunk, only when one exists
-	pi.on("message_start", (event, ctx) => {
-		confirmDispatch(event.message, ctx);
-	});
+		// No provider_stream_event handler: Pi emits that event, with an awaited emit per chunk, only when one exists
+		message_start(event: MessageStartEvent, ctx: ExtensionContext) {
+			confirmDispatch(event.message, ctx);
+		},
 
-	pi.on("message_end", (event, ctx) => {
-		confirmDispatch(event.message, ctx);
-	});
+		message_end(event: MessageEndEvent, ctx: ExtensionContext) {
+			confirmDispatch(event.message, ctx);
+		},
 
-	pi.on("agent_settled", () => {
-		settleUnpaired();
-		const unconfirmed = confirmer.take();
-		if (unconfirmed !== undefined)
-			guard.finishUnconfirmed(unconfirmed);
-	});
+		agent_settled() {
+			settleUnpaired();
+			const unconfirmed = confirmer.take();
+			if (unconfirmed !== undefined)
+				guard.finishUnconfirmed(unconfirmed);
+		},
 
-	pi.on("session_shutdown", () => {
-		hiddenTools = [];
-		tracker.clear();
-		confirmer.clear();
-		guard.clear();
-		builder.clear();
-	});
+		session_shutdown() {
+			hiddenTools = [];
+			tracker.clear();
+			confirmer.clear();
+			guard.clear();
+			builder.clear();
+		},
+	};
 }
 
 /**

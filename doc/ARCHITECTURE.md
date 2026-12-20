@@ -138,18 +138,20 @@ flowchart TD
   ([hosts and run modes](#hosts-and-run-modes)). The probe layer works in every
   run mode: ProbeFilter keeps probe messages from earlier runtimes out of every
   request. ProbeTrigger has no guard.
-- **Wiring.** Each layer's module exports its state and a `register*()`
-  function with its Pi handlers. `src/index.ts` creates the layers, calls those
-  functions, registers the command, and on `session_shutdown` saves a pending
-  icon style and clears the store.
-  Register the probe layer first: ProbeFilter's `context_with_system` handler
-  must run before capture's.
+- **Wiring.** `src/index.ts` registers the command and event listeners. The
+  first `before_agent_start`, `context_with_system`, or `/context` loads
+  `src/runtime.ts` once per extension instance. Before that, the listeners
+  remember the session manager and any active compaction signal. The runtime
+  restores probe identities before filtering the first request. Pi runs the
+  filter before capture so capture sees the filtered messages. Shutdown saves
+  a pending icon style and clears the store without starting an idle runtime.
 
 ## Module Boundaries
 
 | Path                         | Responsibility                                                                                                |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`               | Create the layers, register them in order, and register the command; assemble view inputs.                    |
+| `src/index.ts`               | Register the command and event listeners; load the runtime on first use.                                      |
+| `src/runtime.ts`             | Create the layers, handle the command, and assemble view inputs.                                              |
 | `src/command.ts`             | Parse commands; resolve the latest snapshot through the store and ProbeTrigger.                               |
 | `src/config.ts`              | Load, validate, cache, and explicitly write configuration defaults.                                           |
 | `src/settings.ts`            | Read pi's own settings: live settings, the compaction reserve, and global warming mode.                       |
@@ -223,7 +225,7 @@ relaxation of those goals.
   capabilities, or the payload-time image-blocking setting, never text alone.
 - Warm refreshes publish nothing. Standard probes have no payload but record
   Pi's hidden tools.
-- On a Pi version older than `MIN_PI_VERSION`, no lifecycle handler is registered.
+- On a Pi version older than `MIN_PI_VERSION`, no capture, filtering or probing runs.
 - Probes make no provider request, and their messages are blanked in agent
   state, in every later model context, and in the saved session.
 - Only a user-message run carrying the probe token is aborted or rewritten,
