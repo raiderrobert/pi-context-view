@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { SnapshotBuilder } from "../src/capture/builder.ts";
-import { registerCapture } from "../src/capture/register.ts";
+import { createCaptureHandlers } from "../src/capture/register.ts";
 import { NO_PAYLOAD_REASON } from "../src/capture/tracker.ts";
 import { type RequestSnapshot, SnapshotStore } from "../src/snapshot.ts";
 
@@ -18,7 +18,6 @@ const SYSTEM = { role: "system", content: "prompt", toolsAdded: [TOOL], timestam
 
 /** Fake only the host ports; use actual capture, builder, store, and session projection. */
 function harness(probe = false) {
-	const handlers = new Map<string, Array<(event: ExtensionEvent, ctx: ExtensionContext) => unknown>>();
 	const snapshots = new SnapshotStore();
 	const published: RequestSnapshot[] = [];
 	snapshots.subscribe((snapshot) => published.push(snapshot));
@@ -30,12 +29,7 @@ function harness(probe = false) {
 		hasUI: true, sessionManager, model: { ...MODEL }, getSystemPrompt: () => "prompt",
 		modelRegistry: { find: () => MODEL },
 	} as unknown as ExtensionContext;
-	const pi = {
-		on: (event: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => unknown) => {
-			handlers.set(event, [...handlers.get(event) ?? [], handler]);
-		},
-	} as unknown as ExtensionAPI;
-	registerCapture(pi,
+	const handlers = createCaptureHandlers({} as ExtensionAPI,
 		{ isCurrentRun: probe, filterMessages: (messages) => messages },
 		new SnapshotBuilder(snapshots),
 	);
@@ -43,12 +37,11 @@ function harness(probe = false) {
 	return {
 		snapshots, published, context,
 		/** Event types with a registered handler. */
-		handled: () => [...handlers.keys()],
+		handled: () => Object.keys(handlers),
 		/** Run every handler for the event, asserting each returns nothing. */
 		emit(event: ExtensionEvent) {
-			for (const handler of handlers.get(event.type) ?? []) {
-				assert.equal(handler(event, context), undefined, "capture handlers observe only");
-			}
+			const handler = handlers[event.type as keyof typeof handlers];
+			assert.equal(handler(event as never, context), undefined, "capture handlers observe only");
 		},
 	};
 }

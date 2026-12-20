@@ -331,7 +331,8 @@ Persist only role-and-timestamp identities in
 `pi-context-view:probe-identities` custom entries on `agent_settled` and
 `session_shutdown`. Each entry holds only the identities recorded since the
 runtime's last write, so the session grows linearly with probe count. Restore
-all prior identities on `session_start` by merging every entry, including
+all prior identities when the runtime first loads or an active runtime receives
+`session_start`. It merges every entry, including
 after resume, reload, and fork. A fork keeps them: each entry follows its
 probe's messages on the same branch. Omission edits persist only target entry IDs
 and `null`. Neither record stores content.
